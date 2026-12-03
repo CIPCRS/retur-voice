@@ -180,7 +180,7 @@
     <p class="muted">Un utilizator dezactivat nu mai poate intra. PIN-ul poate fi schimbat doar de utilizatorul însuși (din ⚙); dacă l-a uitat, dezactivează-i contul și creează-i unul nou cu alt nume.</p>
   </section>
 </main>
-<footer>Retur Marfă · sortare by voice · <span id="whoami"></span> · <span class="muted">v2026-11-10b</span></footer>
+<footer>Retur Marfă · sortare by voice · <span id="whoami"></span> · <span class="muted">v2026-12-03a</span></footer>
 
 <!-- Settings modal -->
 <div class="modal" id="mSettings"><div class="box">
@@ -196,6 +196,7 @@
   <label>Text pentru produs deja sortat ({n} = numărul cutiei, rostit în cuvinte)</label><input id="sTplSame">
   <label>Text pentru cutie nouă ({n} = numărul cutiei, rostit în cuvinte)</label><input id="sTplNew">
   <div id="sSendersWrap"><label>Listă expeditori (unul pe linie) – comună pentru toți</label><textarea id="sSenders" rows="5"></textarea>
+    <div class="switch" style="margin-top:8px"><span>Înregistrează fiecare bucată separat în jurnal<br><small class="muted">Implicit scanările se grupează (o înregistrare la ~20 bucăți / 15 s) – de 10–20× mai puține scrieri și citiri. Pornește doar dacă ai nevoie de ora exactă a fiecărei bucăți.</small></span><input type="checkbox" id="sPerPiece"></div>
     <h3 style="margin-top:18px">Vandabilitate (Sellable Batch)</h3>
     <p class="muted" style="margin:0 0 6px">Prag = primele 3 cifre ale lotului (an + săptămână), ex. <b>509</b> = 2025, săpt. 09. Loturile cu valoare <b>mai mică</b> decât pragul nu sunt vandabile. Regula se aplică <b>tuturor sesiunilor</b> (și celor închise) deschise în perioada aleasă – raportul și ecranul se recalculează automat.</p>
     <div id="sellRulesList"></div>
@@ -275,7 +276,7 @@
     <div><label>De la</label><input type="date" id="actFrom"></div>
     <div><label>Până la</label><input type="date" id="actTo"></div>
   </div>
-  <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="actIncEst" checked style="width:auto;transform:scale(1.3)"> Include activitatea reconstruită din scanări (pentru zilele dinainte de jurnal)</label>
+  <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="actIncEst" style="width:auto;transform:scale(1.3)"> Include activitatea reconstruită din scanări (zilele dinainte de jurnal; citește scanările sesiunilor din interval)</label>
   <div style="display:flex;gap:8px;margin:8px 0;flex-wrap:wrap"><button class="btn sec" id="actRefresh" style="flex:1">Reîncarcă</button><button class="btn sec" id="actExport" style="flex:1">⬇ Excel</button></div>
   <div id="actSummary" class="muted" style="margin:4px 0"></div>
   <div style="overflow:auto;max-height:55vh"><table class="tbl" id="actTbl"><thead><tr><th>Utilizator</th><th>Intrare</th><th>Ieșire</th><th>Durată</th><th>Dispozitiv</th></tr></thead><tbody></tbody></table></div>
@@ -311,7 +312,7 @@ import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12
 import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged,
          updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, persistentSingleTabManager, doc, collection, setDoc, getDoc, updateDoc, deleteDoc, addDoc,
-         onSnapshot, query, orderBy, limit, where, runTransaction, writeBatch, getDocs } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
+         onSnapshot, query, orderBy, limit, where, runTransaction, writeBatch, getDocs, increment } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
 
 /* ================= CONFIG FIREBASE – COMPLETEAZĂ AICI ================= */
 const firebaseConfig = {
@@ -351,7 +352,7 @@ const LS_CFG='retur_cfg_v2';
 const DEF_SENDERS=['Mega Image','Kaufland','Penny','Profi','Carrefour','Auchan','Lidl','Metro','Selgros','Cora'];
 let cfg=Object.assign({voice:true,beep:true,vibe:true,upc:true,voiceName:'',rate:1.1,tplSame:'{n}',tplNew:'Cutie nouă {n}'},JSON.parse(localStorage.getItem(LS_CFG)||'{}'));
 const saveCfg=()=>localStorage.setItem(LS_CFG,JSON.stringify(cfg));
-let senders=DEF_SENDERS;
+let senders=DEF_SENDERS;let perPiece=false;   // true = o înregistrare pe bucată (jurnal detaliat, consum mare); implicit grupat
 let products={},productsMeta=null,mdRows=[];   // mdRows: [nart,desc,ean,sl,fam,euc]; products: ean → {s:SPGR, d:descriere, sl:[shelf life-uri]}
 const prodOf=ean=>products[ean]||null;
 function buildProducts(rows){const m={};for(const r of rows){const [nart,desc,ean,sl]=r;if(!ean)continue;let e=String(ean);if(cfg.upc&&/^\d{12}$/.test(e))e='0'+e;
@@ -436,11 +437,11 @@ onAuthStateChanged(auth,async user=>{
     $('btnUsers').style.display=me.role==='admin'?'':'none';$('btnActivity').style.display=me.role==='admin'?'':'none';
     $('btnSettings').style.display='';$('btnLogout').style.display='';presenceStart();
     $('sSendersWrap').style.display=me.role==='admin'?'':'none';
-    subscribe();if(me.role==='admin')syncLogins();show('scrHome');
+    subscribe();if(me.role==='admin')syncLogins();flushPendFromStorage();show('scrHome');
   }catch(e){$('lErr').textContent='Eroare la citirea contului: '+(e.code||e.message);await signOut(auth);}
 });
-$('btnLogout').onclick=async()=>{if(confirmTwice($('btnLogout'),'⎋','Sigur?')){await signOut(auth);}};
-function teardown(){presenceStop();[unsubSessions,unsubCur,unsubUsers,unsubCfg,unsubScans,unsubProd,unsubLoginsSync].forEach(u=>u&&u());unsubSessions=unsubCur=unsubUsers=unsubCfg=unsubScans=unsubProd=unsubLoginsSync=null;lastLoginsJson=null;if($('scrLogin'))renderTiles();cur=null;curScans=[];
+$('btnLogout').onclick=async()=>{if(confirmTwice($('btnLogout'),'⎋','Sigur?')){const had=!!(pend&&pend.n);flushPend();if(had){toast('Se salvează scanările…');await new Promise(r=>setTimeout(r,1500));}await signOut(auth);}};
+function teardown(){flushPend();presenceStop();[unsubSessions,unsubCur,unsubUsers,unsubCfg,unsubScans,unsubProd,unsubLoginsSync].forEach(u=>u&&u());unsubSessions=unsubCur=unsubUsers=unsubCfg=unsubScans=unsubProd=unsubLoginsSync=null;lastLoginsJson=null;if($('scrLogin'))renderTiles();cur=null;
   ['btnUsers','btnSettings','btnLogout'].forEach(i=>$(i).style.display='none');$('whoami').textContent='';}
 const DELETE_PIN='0000';   // PIN cerut la orice ștergere
 let pinCb=null,pinOpts=null,pinBusy=false;
@@ -499,10 +500,10 @@ async function actEstimate(from,to){
     if(s.createdAt&&inRange(s.createdAt)&&s.createdByName)ev.push({ts:s.createdAt,by:s.createdByName});
     if(s.closedAt&&inRange(s.closedAt)&&s.closedByName)ev.push({ts:s.closedAt,by:s.closedByName});
     (s.boxes||[]).forEach(b=>{if(b.createdAt&&inRange(b.createdAt)&&b.by)ev.push({ts:b.createdAt,by:b.by});});
-    let sc=scanCache.get(s.id);if(!sc||!s.closedAt){const snap=await getDocs(scansCol(s.id));sc=snap.docs.map(d=>({ts:d.data().ts,by:d.data().by}));scanCache.set(s.id,sc);}
-    sc.forEach(x=>{if(x.ts&&inRange(x.ts)&&x.by)ev.push(x);});}
+    let sc=scanCache.get(s.id);if(!sc||(!s.closedAt&&Date.now()-sc.at>10*60*1000)){const snap=await getDocs(scansCol(s.id));sc={at:Date.now(),rows:snap.docs.map(d=>({ts:d.data().ts,ts2:d.data().ts2||d.data().ts,by:d.data().by,n:d.data().qty||1}))};scanCache.set(s.id,sc);}
+    sc.rows.forEach(x=>{if(x.ts&&inRange(x.ts)&&x.by){ev.push({ts:x.ts,by:x.by,n:x.n});if(x.ts2!==x.ts)ev.push({ts:x.ts2,by:x.by,n:0});}});}
   const real=new Set(actRows.map(r=>r.name+'|'+dayKey(r.start)));   // zilele cu jurnal real nu se estimează
-  const g=new Map();ev.forEach(e=>{const k=e.by+'|'+dayKey(e.ts);if(real.has(k))return;const o=g.get(k)||{name:e.by,start:e.ts,end:e.ts,n:0};o.start=Math.min(o.start,e.ts);o.end=Math.max(o.end,e.ts);o.n++;g.set(k,o);});
+  const g=new Map();ev.forEach(e=>{const k=e.by+'|'+dayKey(e.ts);if(real.has(k))return;const o=g.get(k)||{name:e.by,start:e.ts,end:e.ts,n:0};o.start=Math.min(o.start,e.ts);o.end=Math.max(o.end,e.ts);o.n+=(e.n==null?1:e.n);g.set(k,o);});
   return [...g.values()].map(o=>({id:'est|'+o.name+'|'+dayKey(o.start),name:o.name,role:'',start:o.start,end:o.end,lastSeen:o.end,est:true,n:o.n,device:'estimat din scanări · '+o.n+' acțiuni'}));}
 $('actIncEst').onchange=actLoad;
 function actRender(){const tb=$('actTbl').querySelector('tbody');tb.innerHTML='';const now=Date.now();
@@ -521,7 +522,7 @@ function subscribe(){
   unsubSessions=onSnapshot(query(collection(db,'sessions'),orderBy('createdAt','desc'),limit(150)),snap=>{
     sessions=snap.docs.map(d=>Object.assign({id:d.id},d.data()));if($('scrHome').classList.contains('active'))renderHome();if($('mTrash').classList.contains('show'))renderTrash();
   },e=>toast('Eroare sesiuni: '+e.code));
-  unsubCfg=onSnapshot(doc(db,'config','app'),s=>{const d=s.exists()?s.data():{};senders=(d.senders&&d.senders.length)?d.senders:DEF_SENDERS;renderSenders();if(Array.isArray(d.sellRules))sellRules=d.sellRules;else if(d.sell&&(d.sell.le900!=null||d.sell.eq1095!=null))sellRules=[{from:null,to:null,le900:d.sell.le900!=null?parseInt(d.sell.le900):null,eq1095:d.sell.eq1095!=null?parseInt(d.sell.eq1095):null,createdAt:0}];else sellRules=[];if($('mSettings').classList.contains('show'))renderSellRules();if(cur)renderScan();});
+  unsubCfg=onSnapshot(doc(db,'config','app'),s=>{const d=s.exists()?s.data():{};senders=(d.senders&&d.senders.length)?d.senders:DEF_SENDERS;renderSenders();perPiece=d.perPiece===true;if($('sPerPiece'))$('sPerPiece').checked=perPiece;if(Array.isArray(d.sellRules))sellRules=d.sellRules;else if(d.sell&&(d.sell.le900!=null||d.sell.eq1095!=null))sellRules=[{from:null,to:null,le900:d.sell.le900!=null?parseInt(d.sell.le900):null,eq1095:d.sell.eq1095!=null?parseInt(d.sell.eq1095):null,createdAt:0}];else sellRules=[];if($('mSettings').classList.contains('show'))renderSellRules();if(cur)renderScan();});
   unsubProd=onSnapshot(doc(db,'config','products'),s=>{if(s.exists()){const d=s.data();if(d.rows){mdRows=d.rows.map(x=>{if(Array.isArray(x))return x;const a=String(x).split('\t');return [a[0]||'',a[1]||'',a[2]||'',parseInt(a[3])||null,a[4]||'',a[5]||''];});products=buildProducts(mdRows);}else{products={};for(const [e,v] of Object.entries(d.items||{}))products[e]={s:v.s,d:v.d,sl:[]};mdRows=[];}productsMeta={updatedAt:d.updatedAt,by:d.by};}else{products={};mdRows=[];productsMeta=null;}$('prodInfo').innerHTML=prodInfoText();if(cur)renderScan();});
 }
 /* ---- PWA: service worker + instalare ---- */
@@ -686,26 +687,62 @@ $('btnStart').onclick=async()=>{
    sessions/{id}            – meta + definițiile cutiilor (boxes[], nextBox); cutiile noi se alocă prin tranzacție
    sessions/{id}/scans/{x}  – câte un document per scanare (append-only) → scanările de pe telefoane diferite nu se suprascriu
 */
-let cur=null,curScans=[],unsubScans=null,qtyMap={};
+let cur=null,unsubScans=null;
+/* ---- scanări grupate: o înregistrare la ~20 bucăți / 15 s (sau pe bucată, dacă adminul a pornit opțiunea) ----
+   contoarele pe cutie stau în documentul sesiunii (cur.counts[nr]) și se actualizează atomic cu increment() la fiecare grup;
+   lista de scanări se citește doar la nevoie (raport, scoatere bucată, jurnal utilizatori) */
+const FLUSH_MS=15000,FLUSH_N=20,LS_PEND='retur_pend';
+let pend=null,pendT=null,myGroups=[];
+const pendFor=(sid,no)=>(pend&&pend.sid===sid&&pend.box===no)?pend.n:0;
+function savePend(){try{if(pend)localStorage.setItem(LS_PEND,JSON.stringify(pend));else localStorage.removeItem(LS_PEND);}catch(e){}}
+function addPiece(sid,ean,no,isNew){
+  if(pend&&(pend.sid!==sid||pend.box!==no||perPiece))flushPend();
+  if(!pend)pend={sid,box:no,ean,n:0,ts:Date.now(),ts2:Date.now(),isNew:!!isNew,by:me.name};
+  pend.n++;pend.ts2=Date.now();savePend();
+  if(perPiece||pend.n>=FLUSH_N)flushPend();else{clearTimeout(pendT);pendT=setTimeout(flushPend,FLUSH_MS);}
+}
+function flushPend(){clearTimeout(pendT);pendT=null;const g=pend;pend=null;savePend();if(!g||!g.n)return;
+  const ref=doc(scansCol(g.sid));
+  setDoc(ref,{ts:g.ts,ts2:g.ts2,ean:g.ean,box:g.box,by:g.by||me.name,qty:g.n,isNew:!!g.isNew}).catch(e=>toast('Eroare salvare: '+(e.code||e.message)));
+  updateDoc(sref(g.sid),{['counts.'+g.box]:increment(g.n),updatedAt:Date.now()}).catch(e=>toast('Eroare contor: '+(e.code||e.message)));
+  myGroups.push({id:ref.id,sid:g.sid,box:g.box,ean:g.ean,n:g.n,isNew:!!g.isNew});if(myGroups.length>60)myGroups.shift();
+}
+function flushPendFromStorage(){try{const g=JSON.parse(localStorage.getItem(LS_PEND)||'null');if(g&&g.n&&g.by===me.name){pend=g;flushPend();}else if(g)localStorage.removeItem(LS_PEND);}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flushPend();});
+window.addEventListener('pagehide',flushPend);
+// scade o bucată dintr-o înregistrare de grup (sau o șterge dacă rămâne pe zero) și contorul cutiei
+async function decGroup(sid,g){
+  if((g.qty||1)>1)await updateDoc(doc(db,'sessions',sid,'scans',g.id),{qty:increment(-1),ts2:Date.now()});else await deleteDoc(doc(db,'sessions',sid,'scans',g.id));
+  await updateDoc(sref(sid),{['counts.'+g.box]:increment(-1),updatedAt:Date.now()});
+}
+// cutie rămasă goală și fără loturi → o eliminăm (și eliberăm numărul dacă era ultima)
+async function dropEmptyBox(sid,no){if(!navigator.onLine)return;try{await runTransaction(db,async tx=>{const d=(await tx.get(sref(sid))).data();const bx=(d.boxes||[]).find(b=>b.no===no);if(!bx||(bx.lots||[]).length||((d.counts||{})[no]||0)>0)return;
+  const boxes=d.boxes.filter(b=>b.no!==no);const upd={boxes,updatedAt:Date.now()};if(no===d.nextBox-1)upd.nextBox=d.nextBox-1;tx.update(sref(sid),upd);});}catch(e){}}
+// sesiuni din versiunea veche (fără contoare): le calculăm o singură dată din scanări și le scriem în sesiune
+async function ensureCounts(s){
+  if(s.counts||s.countsAt)return;setBig('','Se pregătește sesiunea…','…','prima deschidere în versiunea nouă: se numără scanările existente');
+  try{const snap=await getDocs(scansCol(s.id));const c={};snap.docs.forEach(d=>{const x=d.data();c[x.box]=(c[x.box]||0)+(x.qty||1);});
+    await updateDoc(sref(s.id),{counts:c,countsAt:Date.now(),updatedAt:Date.now()});}catch(e){toast('Nu am putut pregăti contoarele: '+(e.code||e.message));}
+  if(cur&&cur.id===s.id&&!cur.closedAt)setBig('','Scanează un produs','–','');
+}
+const totalPieces=()=>cur?Object.values(cur.counts||{}).reduce((a,n)=>a+(n||0),0)+(pend&&pend.sid===cur.id?pend.n:0):0;
+async function loadScans(sid){const snap=await getDocs(query(scansCol(sid),orderBy('ts')));return snap.docs.map(d=>Object.assign({id:d.id},d.data()));}
 const sref=id=>doc(db,'sessions',id);
 const scansCol=id=>collection(db,'sessions',id,'scans');
 const sessionRefForStart=()=>doc(collection(db,'sessions'));
 function openSession(id){
   audioUnlock();const s=sessions.find(x=>x.id===id);if(!s)return;
-  leaveSession();cur=s;curScans=[];qtyMap={};
+  leaveSession();cur=s;
   $('title').textContent=`${cur.sender} · ${cur.pallets} pal.`;$('btnDelete').style.display=me.role==='admin'?'':'none';
   show('scrScan');renderScan();setBig('',cur.closedAt?'Sesiune închisă':'Scanează un produs','–',cur.closedAt?'Redeschide din „Închide sesiunea”':'');
   unsubCur=onSnapshot(sref(id),snap=>{
     if(!snap.exists()){toast('Sesiunea a fost ștearsă');leaveSession();show('scrHome');return;}
     cur=Object.assign({id:snap.id},snap.data());if($('scrScan').classList.contains('active'))renderScan();
   });
-  unsubScans=onSnapshot(query(scansCol(id),orderBy('ts')),snap=>{
-    curScans=snap.docs.map(d=>Object.assign({id:d.id},d.data()));qtyMap={};curScans.forEach(x=>qtyMap[x.box]=(qtyMap[x.box]||0)+1);
-    if($('scrScan').classList.contains('active'))renderScan();
-  },e=>toast('Eroare scanări: '+e.code));
+  ensureCounts(s);
 }
-function leaveSession(){if(unsubCur){unsubCur();unsubCur=null;}if(unsubScans){unsubScans();unsubScans=null;}cur=null;curScans=[];qtyMap={};}
-const qtyOf=no=>qtyMap[no]||0;
+function leaveSession(){flushPend();if(unsubCur){unsubCur();unsubCur=null;}if(unsubScans){unsubScans();unsubScans=null;}cur=null;}
+const qtyOf=no=>cur?(((cur.counts||{})[no]||0)+pendFor(cur.id,no)):0;
 function normEan(raw){let e=(raw||'').replace(/[\s\u0000-\u001f]/g,'').trim();if(cfg.upc&&/^\d{12}$/.test(e))e='0'+e;return e;}
 function setBig(cls,lbl,num,sub){const b=$('bigbox');b.className='';if(cls)b.classList.add(cls);$('bbLbl').textContent=lbl;$('bbNum').textContent=num;$('bbSub').textContent=sub||'';}
 async function processScan(raw){
@@ -715,9 +752,9 @@ async function processScan(raw){
   const sid=cur.id;
   const box=(cur.boxes||[]).find(b=>b.ean===ean&&!b.full);
   if(box){ // produs cunoscut (deschis de oricine din sesiune) → răspuns instant; scrierea merge în fundal, și offline
-    addDoc(scansCol(sid),{ts:Date.now(),ean,box:box.no,by:me.name,isNew:false}).catch(e=>toast('Eroare salvare: '+(e.code||e.message)));
+    addPiece(sid,ean,box.no,false);
     sayBox(cfg.tplSame,box.no);beep('same');vibe(40);
-    setBig('same','Pune în',String(box.no),ean+(boxDesc(box)?' · '+boxDesc(box):'')+' · '+(qtyOf(box.no)+1)+' buc');renderScan(box.no);return;
+    setBig('same','Pune în',String(box.no),ean+(boxDesc(box)?' · '+boxDesc(box):'')+' · '+qtyOf(box.no)+' buc');renderScan(box.no);return;
   }
   // produs nou → alocare atomică a numărului de cutie (două telefoane nu pot primi același număr / același EAN nu primește două cutii)
   if(!navigator.onLine){beep('bad');vibe([80,40,80]);setBig('bad','Fără conexiune','✕','Cutia nouă se poate deschide doar online – reîncearcă');speak('Fără conexiune. Nu pot deschide cutie nouă');return;}
@@ -729,9 +766,9 @@ async function processScan(raw){
       const no=d.nextBox||1;const pr=prodOf(ean);const nb={no,ean,spgr:pr?pr.s:'',name:pr?pr.d:'',full:false,lots:[],createdAt:Date.now(),by:me.name};
       tx.update(sref(sid),{boxes:[...(d.boxes||[]),nb],nextBox:no+1,updatedAt:Date.now()});return {no,isNew:true,name:nb.name};
     });
-    addDoc(scansCol(sid),{ts:Date.now(),ean,box:r.no,by:me.name,isNew:r.isNew}).catch(e=>toast('Eroare salvare: '+(e.code||e.message)));
+    addPiece(sid,ean,r.no,r.isNew);
     sayBox(r.isNew?cfg.tplNew:cfg.tplSame,r.no);beep(r.isNew?'new':'same');vibe(r.isNew?[60,40,60]:40);
-    setBig(r.isNew?'new':'same',r.isNew?'Cutie nouă':'Pune în',String(r.no),ean+(r.name?' · '+r.name:'')+' · '+(qtyOf(r.no)+1)+' buc');renderScan(r.no);
+    setBig(r.isNew?'new':'same',r.isNew?'Cutie nouă':'Pune în',String(r.no),ean+(r.name?' · '+r.name:'')+' · '+qtyOf(r.no)+' buc');renderScan(r.no);
   }catch(e){beep('bad');vibe([80,40,80]);setBig('bad','Eroare','✕','Nu s-a putut aloca cutia – scanează din nou ('+(e.code||e.message)+')');speak('Eroare. Scanează din nou');}
 }
 function boxSpgr(b){return b.spgr||(prodOf(b.ean)||{}).s||'';}
@@ -749,22 +786,19 @@ function renderScan(hl){
     tr.innerHTML=`<td class="n">${b.no}${b.full?'<span class="tag">plină</span>':''}</td><td><div class="ean">${esc(b.ean)}${boxSpgr(b)?' <span style="color:var(--acc)">SPGR '+esc(boxSpgr(b))+'</span>':' <span class="tag">EAN necunoscut</span>'}</div><div class="name">${esc(boxDesc(b))}${lots}</div></td><td class="q">${q}</td><td style="width:34px;color:var(--muted)">›</td>`;
     tr.onclick=()=>editBox(b);tb.appendChild(tr);
   });
-  $('stScans').textContent=curScans.length;$('stBoxes').textContent=boxes.length;$('stEans').textContent=new Set(boxes.map(b=>b.ean)).size;
+  $('stScans').textContent=totalPieces();$('stBoxes').textContent=boxes.length;$('stEans').textContent=new Set(boxes.map(b=>b.ean)).size;
   $('stNok').textContent=boxes.reduce((a,b)=>a+lotNok(b),0);
   const missing=boxes.filter(b=>lotState(b)!=='ok').length;$('btnNextLot').textContent=missing?`🏷 Următoarea cutie fără lot (${missing})`:'🏷 Toate cutiile au loturi complete';$('btnNextLot').disabled=!missing;
   $('btnClose').textContent=cur.closedAt?'↺ Redeschide sesiunea':'✔ Închide sesiunea';$('btnClose').className='btn '+(cur.closedAt?'sec':'warn');
 }
-async function undo(){
-  if(!cur)return;const mine=curScans.filter(x=>x.by===me.name);const last=mine[mine.length-1];
-  if(!last){toast('Nimic de anulat (doar propriile scanări se pot anula)');return;}
-  const sid=cur.id;
-  deleteDoc(doc(db,'sessions',sid,'scans',last.id)).catch(e=>toast('Eroare: '+e.code));
-  const remaining=curScans.filter(x=>x.box===last.box&&x.id!==last.id).length;
-  if(last.isNew&&remaining===0&&navigator.onLine){
-    try{await runTransaction(db,async tx=>{const d=(await tx.get(sref(sid))).data();const bx=(d.boxes||[]).find(b=>b.no===last.box);if(!bx||(bx.lots||[]).length)return;
-      const boxes=d.boxes.filter(b=>b.no!==last.box);const upd={boxes,updatedAt:Date.now()};if(last.box===d.nextBox-1)upd.nextBox=d.nextBox-1;tx.update(sref(sid),upd);});}catch(e){}
-  }
-  speak('Anulat');beep('bad');setBig('','Anulat','↶',`EAN ${last.ean} scos din cutia ${last.box}`);
+async function undo(){ // anulează ultima bucată scanată de mine pe acest dispozitiv
+  if(!cur)return;const sid=cur.id;let box,ean,wasNew=false;
+  if(pend&&pend.sid===sid&&pend.n>0){box=pend.box;ean=pend.ean;pend.n--;if(pend.n===0){wasNew=pend.isNew;pend=null;}savePend();}
+  else{const g=[...myGroups].reverse().find(x=>x.sid===sid&&x.n>0);if(!g){toast('Nimic de anulat (doar propriile scanări, de pe acest dispozitiv)');return;}
+    box=g.box;ean=g.ean;g.n--;if(g.n===0)wasNew=g.isNew;try{await decGroup(sid,{id:g.id,box:g.box,qty:g.n+1});}catch(e){toast('Eroare: '+(e.code||e.message));return;}}
+  renderScan(box);
+  if(wasNew&&qtyOf(box)===0)await dropEmptyBox(sid,box);
+  speak('Anulat');beep('bad');setBig('','Anulat','↶',`EAN ${ean} scos din cutia ${box}`);
 }
 $('btnUndo').onclick=undo;
 $('btnSpeakTest').onclick=()=>{audioUnlock();sayBox(cfg.tplNew,7);beep('new');};
@@ -804,17 +838,18 @@ function editBox(b){
   $('mbTitle').textContent='Cutia '+editing.no+' · '+editing.qty+' buc scanate';$('mbEan').textContent='EAN '+editing.ean;$('mbInfo').innerHTML=editing.spgr?`SPGR <b style="color:var(--acc)">${esc(editing.spgr)}</b> · ${esc(editing.name)}${(prodOf(editing.ean)||{}).sl&&prodOf(editing.ean).sl.length?' · shelf life '+prodOf(editing.ean).sl.join('/')+' zile':''}`:'<span class="tag">EAN necunoscut în lista de articole</span> – cere admin-ului să actualizeze lista';$('mbFull').checked=editing.full;
   $('lotBatch').value='';$('lotHeard').textContent='';updLotCount();renderLots();$('mBox').classList.add('show');setLotTarget('lotOk');setTimeout(()=>$('lotOk').focus({preventScroll:true}),80);
 }
-$('mbMinus').onclick=()=>{
-  if(!editing||!cur)return;const no=editing.no;
-  const cand=curScans.filter(x=>x.box===no&&(me.role==='admin'||x.by===me.name));const last=cand[cand.length-1];
-  if(!last){toast(curScans.some(x=>x.box===no)?'În această cutie sunt doar scanări ale altor colegi – doar admin le poate scoate':'Cutia nu are scanări');beep('bad');return;}
-  askPin(`Scoți o bucată din cutia ${no} (scanată de ${last.by||'?'} la ${new Date(last.ts).toLocaleTimeString('ro-RO')})? Rămân ${editing.qty-1} bucăți.`,async()=>{
-    const sid=cur.id;try{await deleteDoc(doc(db,'sessions',sid,'scans',last.id));}catch(e){toast('Eroare: '+(e.code||e.message));return;}
+$('mbMinus').onclick=async()=>{
+  if(!editing||!cur)return;const no=editing.no,sid=cur.id;flushPend();
+  if(!navigator.onLine){toast('Scoaterea unei bucăți se face doar online');beep('bad');return;}
+  let all=[];try{const snap=await getDocs(query(scansCol(sid),where('box','==',no)));all=snap.docs.map(d=>Object.assign({id:d.id},d.data()));}catch(e){toast('Eroare: '+(e.code||e.message));return;}
+  const cand=all.filter(x=>(x.qty||1)>0&&(me.role==='admin'||x.by===me.name)).sort((a,b)=>(a.ts2||a.ts)-(b.ts2||b.ts));const last=cand[cand.length-1];
+  if(!last){toast(all.length?'În această cutie sunt doar scanări ale altor colegi – doar admin le poate scoate':'Cutia nu are scanări');beep('bad');return;}
+  askPin(`Scoți o bucată din cutia ${no} (scanată de ${last.by||'?'} la ${new Date(last.ts2||last.ts).toLocaleTimeString('ro-RO')})? Rămân ${editing.qty-1} bucăți.`,async()=>{
+    try{await decGroup(sid,last);}catch(e){toast('Eroare: '+(e.code||e.message));return;}
+    const mg=myGroups.find(x=>x.id===last.id);if(mg)mg.n=Math.max(0,mg.n-1);
     editing.qty=Math.max(0,editing.qty-1);$('mbTitle').textContent='Cutia '+editing.no+' · '+editing.qty+' buc scanate';
     speak('Scoasă');toast(`Scanarea a fost scoasă – cutia ${no} are acum ${editing.qty} bucăți`);
-    if(editing.qty===0&&!editing.lots.length&&navigator.onLine){ // cutie goală fără loturi → o eliminăm, ca la „Anulează ultima”
-      try{await runTransaction(db,async tx=>{const d=(await tx.get(sref(sid))).data();const boxes=(d.boxes||[]).filter(b=>b.no!==no);const upd={boxes,updatedAt:Date.now()};if(no===d.nextBox-1)upd.nextBox=d.nextBox-1;tx.update(sref(sid),upd);});}catch(e){}
-      $('mBox').classList.remove('show');editing=null;focusScan();return;}
+    if(editing.qty===0&&!editing.lots.length){await dropEmptyBox(sid,no);$('mBox').classList.remove('show');editing=null;focusScan();return;}
     renderLots();
   });
 };
@@ -1061,13 +1096,13 @@ $('btnClose').onclick=async()=>{
   const bad=(cur.boxes||[]).filter(b=>lotState(b)!=='ok');
   if(bad.length&&!btn.dataset.arm){toast('Atenție: cutiile '+bad.map(b=>b.no).join(', ')+' nu au loturi complete');beep('bad');}
   if(btn.dataset.arm){delete btn.dataset.arm;
-    const totals={pieces:curScans.length,boxes:(cur.boxes||[]).length,nok:(cur.boxes||[]).reduce((a,b)=>a+lotNok(b),0),unsellable:(cur.boxes||[]).reduce((a,b)=>a+(b.lots||[]).filter(l=>lotSell(l,b)===false).reduce((x,l)=>x+lotQty(l),0),0)};
+    const tp=totalPieces();flushPend();const totals={pieces:tp,boxes:(cur.boxes||[]).length,nok:(cur.boxes||[]).reduce((a,b)=>a+lotNok(b),0),unsellable:(cur.boxes||[]).reduce((a,b)=>a+(b.lots||[]).filter(l=>lotSell(l,b)===false).reduce((x,l)=>x+lotQty(l),0),0)};
     updateDoc(sref(sid),{closedAt:Date.now(),closedByName:me.name,totals,updatedAt:Date.now()}).catch(e=>toast('Eroare: '+e.code));
     speak('Sesiune închisă');toast('Sesiune închisă');setBig('','Sesiune închisă','✔',`${totals.boxes} cutii · ${totals.pieces} buc · ${totals.nok} NOK`);return;}
   btn.dataset.arm='1';btn.textContent='Apasă din nou pentru confirmare';setTimeout(()=>{delete btn.dataset.arm;renderScan();},3000);
 };
 $('btnDelete').onclick=()=>{if(!cur||me.role!=='admin')return;
-  askPin(`Ștergi sesiunea „${cur.sender}” (${(cur.boxes||[]).length} cutii, ${curScans.length} bucăți)? Ajunge în „Sesiuni șterse”, de unde o poți restaura sau șterge definitiv.`,async()=>{
+  askPin(`Ștergi sesiunea „${cur.sender}” (${(cur.boxes||[]).length} cutii, ${totalPieces()} bucăți)? Ajunge în „Sesiuni șterse”, de unde o poți restaura sau șterge definitiv.`,async()=>{
     const sid=cur.id;leaveSession();
     try{await updateDoc(sref(sid),{deletedAt:Date.now(),deletedBy:me.name,updatedAt:Date.now()});toast('Sesiune mutată în „Șterse”');}catch(e){toast('Eroare: '+e.code);}show('scrHome');});};
 /* ---- coș: restaurare / ștergere definitivă ---- */
@@ -1098,23 +1133,24 @@ function buildReport(){
     const diff=qtyOf(b.no)-lotSum(b);if(diff>0)push(b,diff,'','');});
   return rows;
 }
-$('btnExport').onclick=()=>{
-  if(!cur)return;
+$('btnExport').onclick=async()=>{
+  if(!cur)return;flushPend();
+  let scans=[];try{toast('Se încarcă jurnalul de scanări…');scans=await loadScans(cur.id);}catch(e){toast('Jurnalul de scanări nu s-a putut încărca: '+(e.code||e.message));}
   const report=buildReport();
   const fname=`Retur_${cur.sender.replace(/[^\w]+/g,'_')}_${new Date(cur.createdAt).toISOString().slice(0,16).replace(/[:T]/g,'-')}`;
   if(window.XLSX){
     const wb=XLSX.utils.book_new();
     const ws1=XLSX.utils.json_to_sheet(report,{header:['Box','SPGR','EAN','Nart Description','Quantity','Batch','Condition','Sellable Batch']});
     ws1['!cols']=[{wch:7},{wch:8},{wch:16},{wch:40},{wch:10},{wch:12},{wch:10},{wch:14}];XLSX.utils.book_append_sheet(wb,ws1,'Report');
-    const info=[{Field:'Sender',Value:cur.sender},{Field:'Session date',Value:fmtDate(cur.createdAt)},{Field:'Pallets',Value:cur.pallets},{Field:'Reference',Value:cur.ref||''},{Field:'Opened by',Value:cur.createdByName||''},{Field:'Total pieces scanned',Value:curScans.length},{Field:'Total boxes',Value:(cur.boxes||[]).length},{Field:'Total NOK',Value:(cur.boxes||[]).reduce((a,b)=>a+lotNok(b),0)},{Field:'Total not sellable',Value:(cur.boxes||[]).reduce((a,b)=>a+(b.lots||[]).filter(l=>lotSell(l,b)===false).reduce((x,l)=>x+lotQty(l),0),0)},{Field:'Sellable threshold (shelf life <= 900)',Value:(curRule()||{}).le900??''},{Field:'Sellable threshold (shelf life = 1095)',Value:(curRule()||{}).eq1095??''},{Field:'Sellable rule period',Value:curRule()?((curRule().from?fmtDay(curRule().from):'…')+' – '+(curRule().to?fmtDay(curRule().to):'unlimited')):'no rule'}];
+    const info=[{Field:'Sender',Value:cur.sender},{Field:'Session date',Value:fmtDate(cur.createdAt)},{Field:'Pallets',Value:cur.pallets},{Field:'Reference',Value:cur.ref||''},{Field:'Opened by',Value:cur.createdByName||''},{Field:'Total pieces scanned',Value:totalPieces()},{Field:'Total boxes',Value:(cur.boxes||[]).length},{Field:'Total NOK',Value:(cur.boxes||[]).reduce((a,b)=>a+lotNok(b),0)},{Field:'Total not sellable',Value:(cur.boxes||[]).reduce((a,b)=>a+(b.lots||[]).filter(l=>lotSell(l,b)===false).reduce((x,l)=>x+lotQty(l),0),0)},{Field:'Sellable threshold (shelf life <= 900)',Value:(curRule()||{}).le900??''},{Field:'Sellable threshold (shelf life = 1095)',Value:(curRule()||{}).eq1095??''},{Field:'Sellable rule period',Value:curRule()?((curRule().from?fmtDay(curRule().from):'…')+' – '+(curRule().to?fmtDay(curRule().to):'unlimited')):'no rule'}];
     XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(info),'Session');
     const cut=[];[...(cur.boxes||[])].sort((a,b)=>a.no-b.no).forEach(b=>{const base={Box:b.no,SPGR:boxSpgr(b),EAN:b.ean,'Nart Description':boxDesc(b),'Pieces scanned':qtyOf(b.no),'Box full':b.full?'yes':'no'};
       const lots=b.lots||[];if(!lots.length){cut.push(Object.assign({},base,{Batch:'',OK:'',NOK:''}));return;}
       lots.forEach(l=>cut.push(Object.assign({},base,{Batch:l.batch,OK:parseInt(l.ok)||0,NOK:parseInt(l.nok)||0,'Sellable Batch':SELL_TXT[lotSell(l,b)]})));});
     const wsC=XLSX.utils.json_to_sheet(cut,{header:['Box','SPGR','EAN','Nart Description','Pieces scanned','Batch','OK','NOK','Sellable Batch','Box full']});wsC['!cols']=[{wch:7},{wch:8},{wch:16},{wch:40},{wch:14},{wch:12},{wch:6},{wch:6},{wch:14},{wch:11}];
     XLSX.utils.book_append_sheet(wb,wsC,'Boxes');
-    const jur=curScans.map(x=>({Time:new Date(x.ts).toLocaleString('ro-RO'),EAN:x.ean,Box:x.box,User:x.by||''}));
-    XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(jur.length?jur:[{Time:'',EAN:'',Box:'',User:''}]),'Scan log');
+    const jur=scans.map(x=>({From:new Date(x.ts).toLocaleString('ro-RO'),To:new Date(x.ts2||x.ts).toLocaleString('ro-RO'),EAN:x.ean,Box:x.box,User:x.by||'',Qty:x.qty||1}));
+    const wsJ=XLSX.utils.json_to_sheet(jur.length?jur:[{From:'',To:'',EAN:'',Box:'',User:'',Qty:''}]);wsJ['!cols']=[{wch:19},{wch:19},{wch:16},{wch:6},{wch:14},{wch:6}];XLSX.utils.book_append_sheet(wb,wsJ,'Scan log');
     XLSX.writeFile(wb,fname+'.xlsx');return;
   }
   const rows=[csvLine(['Box','SPGR','EAN','Nart Description','Quantity','Batch','Condition','Sellable Batch'])];report.forEach(r=>rows.push(csvLine(Object.values(r))));
@@ -1225,7 +1261,7 @@ $('btnCloseSettings').onclick=()=>{$('mSettings').classList.remove('show');focus
 $('btnSaveSettings').onclick=async()=>{cfg.andSeg=$('sAndSeg').checked;cfg.voice=$('sVoice').checked;cfg.clips=$('sClips').checked;cfg.beep=$('sBeep').checked;cfg.vibe=$('sVibe').checked;cfg.upc=$('sUpc').checked;
   cfg.rate=parseFloat($('sRate').value);cfg.voiceName=$('sVoiceName').value;badVoices.clear();cfg.tplSame=$('sTplSame').value||'{n}';cfg.tplNew=$('sTplNew').value||'Cutie nouă {n}';saveCfg();
   if(me&&me.role==='admin'){const list=$('sSenders').value.split('\n').map(s=>s.trim()).filter(Boolean);
-    try{await setDoc(doc(db,'config','app'),{senders:list.length?list:DEF_SENDERS},{merge:true});}catch(e){toast('Eroare setări: '+e.code);}}
+    try{await setDoc(doc(db,'config','app'),{senders:list.length?list:DEF_SENDERS,perPiece:$('sPerPiece').checked},{merge:true});}catch(e){toast('Eroare setări: '+e.code);}}
   $('mSettings').classList.remove('show');toast('Setări salvate');sayBox(cfg.tplSame,3);focusScan();};
 $('btnPin').onclick=async()=>{
   const o=$('pOld').value.trim(),n=$('pNew').value.trim();$('pErr').textContent='';
