@@ -156,6 +156,7 @@
       <button class="btn sec" id="btnExport">⬇ Raport Excel</button>
       <button class="btn warn" id="btnClose">✔ Închide sesiunea</button>
     </div>
+    <button class="btn sec" id="btnRecount" style="display:none">↻ Recalculează contoarele din scanări</button>
     <button class="btn err" id="btnDelete" style="display:none">🗑 Șterge sesiunea</button>
     <button class="btn sec" id="btnNextLot">🏷 Următoarea cutie fără lot</button>
     <p class="muted" style="text-align:center">Apasă pe o cutie pentru denumire, loturi (batch, OK/NOK) sau „plină”. O cutie plină nu mai primește bucăți — următoarea scanare a aceluiași EAN deschide o cutie nouă.</p>
@@ -180,7 +181,7 @@
     <p class="muted">Un utilizator dezactivat nu mai poate intra. PIN-ul poate fi schimbat doar de utilizatorul însuși (din ⚙); dacă l-a uitat, dezactivează-i contul și creează-i unul nou cu alt nume.</p>
   </section>
 </main>
-<footer>Retur Marfă · sortare by voice · <span id="whoami"></span> · <span class="muted">v2026-12-03a</span></footer>
+<footer>Retur Marfă · sortare by voice · <span id="whoami"></span> · <span class="muted">v2026-12-03b</span></footer>
 
 <!-- Settings modal -->
 <div class="modal" id="mSettings"><div class="box">
@@ -312,7 +313,7 @@ import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12
 import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged,
          updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, persistentSingleTabManager, doc, collection, setDoc, getDoc, updateDoc, deleteDoc, addDoc,
-         onSnapshot, query, orderBy, limit, where, runTransaction, writeBatch, getDocs, increment } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
+         onSnapshot, query, orderBy, limit, where, runTransaction, writeBatch, getDocs, getDocsFromServer, waitForPendingWrites, increment } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js";
 
 /* ================= CONFIG FIREBASE – COMPLETEAZĂ AICI ================= */
 const firebaseConfig = {
@@ -719,12 +720,30 @@ async function decGroup(sid,g){
 async function dropEmptyBox(sid,no){if(!navigator.onLine)return;try{await runTransaction(db,async tx=>{const d=(await tx.get(sref(sid))).data();const bx=(d.boxes||[]).find(b=>b.no===no);if(!bx||(bx.lots||[]).length||((d.counts||{})[no]||0)>0)return;
   const boxes=d.boxes.filter(b=>b.no!==no);const upd={boxes,updatedAt:Date.now()};if(no===d.nextBox-1)upd.nextBox=d.nextBox-1;tx.update(sref(sid),upd);});}catch(e){}}
 // sesiuni din versiunea veche (fără contoare): le calculăm o singură dată din scanări și le scriem în sesiune
+// numără scanările unei sesiuni DIN SERVER (după ce scanările încă netrimise de pe acest dispozitiv au ajuns acolo)
+async function countFromServer(sid){
+  try{await Promise.race([waitForPendingWrites(db),new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),25000))]);}catch(e){throw Object.assign(new Error('Scanările de pe acest dispozitiv nu au putut fi trimise încă (fără internet?)'),{code:'pending'});}
+  const snap=await getDocsFromServer(scansCol(sid));const c={};let docs=0,pieces=0;
+  snap.docs.forEach(d=>{const x=d.data();const q=x.qty||1;c[x.box]=(c[x.box]||0)+q;docs++;pieces+=q;});return {counts:c,docs,pieces};
+}
 async function ensureCounts(s){
-  if(s.counts||s.countsAt)return;setBig('','Se pregătește sesiunea…','…','prima deschidere în versiunea nouă: se numără scanările existente');
-  try{const snap=await getDocs(scansCol(s.id));const c={};snap.docs.forEach(d=>{const x=d.data();c[x.box]=(c[x.box]||0)+(x.qty||1);});
-    await updateDoc(sref(s.id),{counts:c,countsAt:Date.now(),updatedAt:Date.now()});}catch(e){toast('Nu am putut pregăti contoarele: '+(e.code||e.message));}
+  if(s.counts||s.countsAt)return;setBig('','Se pregătește sesiunea…','…','prima deschidere în versiunea nouă: se trimit scanările în așteptare și se numără cele existente');
+  try{const r=await countFromServer(s.id);await updateDoc(sref(s.id),{counts:r.counts,countsAt:Date.now(),updatedAt:Date.now()});toast(`Contoare pregătite: ${r.pieces} bucăți în ${Object.keys(r.counts).length} cutii`);}
+  catch(e){toast('Contoarele nu s-au putut pregăti ('+(e.code||e.message)+') – se reîncearcă la următoarea deschidere, cu internet');}
   if(cur&&cur.id===s.id&&!cur.closedAt)setBig('','Scanează un produs','–','');
 }
+$('btnRecount').onclick=()=>{if(!cur||!me||me.role!=='admin')return;const sid=cur.id;
+  askPin('Recalculezi contoarele cutiilor din toate scanările salvate pe server? Întâi se trimit scanările încă neexpediate de pe acest dispozitiv.',async pin=>{
+    if(pin!==DELETE_PIN)return 'PIN greșit.';
+    toast('Se trimit scanările în așteptare și se numără…');flushPend();
+    try{const r=await countFromServer(sid);const old=(cur&&cur.counts)||{};
+      const diffs=[...new Set([...Object.keys(old),...Object.keys(r.counts)])].map(k=>({no:k,a:old[k]||0,b:r.counts[k]||0})).filter(x=>x.a!==x.b).sort((x,y)=>x.no-y.no);
+      await updateDoc(sref(sid),{counts:r.counts,countsAt:Date.now(),updatedAt:Date.now()});
+      const msg=`Recalculat din ${r.docs} înregistrări (${r.pieces} bucăți).`+(diffs.length?' Diferențe: '+diffs.map(x=>`cutia ${x.no}: ${x.a}→${x.b}`).join(', '):' Nicio diferență.');
+      toast(msg);setBig('','Contoare recalculate',String(r.pieces),msg);speak('Recalculat');}
+    catch(e){toast('Nu s-a putut recalcula: '+(e.code||e.message));}
+    return null;
+  },{title:'Recalculare contoare',ok:'Recalculează',cls:'',ph:'PIN 0000'});};
 const totalPieces=()=>cur?Object.values(cur.counts||{}).reduce((a,n)=>a+(n||0),0)+(pend&&pend.sid===cur.id?pend.n:0):0;
 async function loadScans(sid){const snap=await getDocs(query(scansCol(sid),orderBy('ts')));return snap.docs.map(d=>Object.assign({id:d.id},d.data()));}
 const sref=id=>doc(db,'sessions',id);
@@ -733,7 +752,7 @@ const sessionRefForStart=()=>doc(collection(db,'sessions'));
 function openSession(id){
   audioUnlock();const s=sessions.find(x=>x.id===id);if(!s)return;
   leaveSession();cur=s;
-  $('title').textContent=`${cur.sender} · ${cur.pallets} pal.`;$('btnDelete').style.display=me.role==='admin'?'':'none';
+  $('title').textContent=`${cur.sender} · ${cur.pallets} pal.`;$('btnDelete').style.display=me.role==='admin'?'':'none';$('btnRecount').style.display=me.role==='admin'?'':'none';
   show('scrScan');renderScan();setBig('',cur.closedAt?'Sesiune închisă':'Scanează un produs','–',cur.closedAt?'Redeschide din „Închide sesiunea”':'');
   unsubCur=onSnapshot(sref(id),snap=>{
     if(!snap.exists()){toast('Sesiunea a fost ștearsă');leaveSession();show('scrHome');return;}
