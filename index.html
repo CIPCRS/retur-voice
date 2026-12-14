@@ -181,7 +181,7 @@
     <p class="muted">Un utilizator dezactivat nu mai poate intra. PIN-ul poate fi schimbat doar de utilizatorul însuși (din ⚙); dacă l-a uitat, dezactivează-i contul și creează-i unul nou cu alt nume.</p>
   </section>
 </main>
-<footer>Retur Marfă · sortare by voice · <span id="whoami"></span> · <span class="muted">v2026-12-03b</span></footer>
+<footer>Retur Marfă · sortare by voice · <span id="whoami"></span> · <span class="muted">v2026-12-14a</span></footer>
 
 <!-- Settings modal -->
 <div class="modal" id="mSettings"><div class="box">
@@ -264,6 +264,7 @@
     <button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button><button data-k="next" class="kn">→</button>
     <button data-k="0" style="grid-column:span 3">0</button><button data-k="add" class="kn">＋</button>
   </div>
+  <div id="lotEditBar" style="display:none;margin:6px 0;padding:8px 10px;border-radius:10px;background:#78350f;color:#fcd34d;font-size:14px"><b>Modifici lotul <span id="lotEditB"></span></b> – corectează OK / NOK / batch și apasă „Salvează lotul” (PIN 0000). <button class="iconbtn" id="lotEditCancel" style="float:right">Renunță</button></div>
   <div class="row"><button class="btn sec" id="lotRead">🔊 Citește</button><button class="btn" id="lotAdd">＋ Adaugă lot</button></div>
   <div class="row" style="margin-top:16px"><button class="btn" id="mbSave" style="margin:0">Salvează cutia</button><button class="btn sec" id="mbSaveNext" style="margin:0">Salvează și următoarea →</button></div>
   <button class="btn sec" id="mbCancel">Renunță</button>
@@ -852,6 +853,7 @@ $('btnCamClose').onclick=stopCam;
 /* ================= BOX EDIT + LOTURI (batch, OK/NOK) ================= */
 let editing=null;
 function editBox(b){
+  lotEditIdx=null;$('lotEditBar').style.display='none';$('lotAdd').textContent='＋ Adaugă lot';
   const src=(cur.boxes||[]).find(x=>x.no===b.no)||b;
   editing={no:src.no,ean:src.ean,spgr:boxSpgr(src),name:boxDesc(src),full:!!src.full,lots:JSON.parse(JSON.stringify(src.lots||[])),qty:qtyOf(src.no)};
   $('mbTitle').textContent='Cutia '+editing.no+' · '+editing.qty+' buc scanate';$('mbEan').textContent='EAN '+editing.ean;$('mbInfo').innerHTML=editing.spgr?`SPGR <b style="color:var(--acc)">${esc(editing.spgr)}</b> · ${esc(editing.name)}${(prodOf(editing.ean)||{}).sl&&prodOf(editing.ean).sl.length?' · shelf life '+prodOf(editing.ean).sl.join('/')+' zile':''}`:'<span class="tag">EAN necunoscut în lista de articole</span> – cere admin-ului să actualizeze lista';$('mbFull').checked=editing.full;
@@ -872,7 +874,7 @@ $('mbMinus').onclick=async()=>{
     renderLots();
   });
 };
-$('mbCancel').onclick=()=>{if(wiz.active)wizStop(true);$('mBox').classList.remove('show');editing=null;focusScan();};
+$('mbCancel').onclick=()=>{if(wiz.active)wizStop(true);lotEditIdx=null;$('lotEditBar').style.display='none';$('lotAdd').textContent='＋ Adaugă lot';$('mBox').classList.remove('show');editing=null;focusScan();};
 function nextBoxMissing(afterNo){const list=(cur.boxes||[]).filter(b=>lotState(b)!=='ok').sort((a,b)=>a.no-b.no);return list.find(b=>b.no>(afterNo||0))||list[0]||null;}
 $('btnNextLot').onclick=()=>{const b=nextBoxMissing(0);if(b)editBox(b);else toast('Toate cutiile au loturi complete');};
 async function saveBox(thenNext){
@@ -890,23 +892,44 @@ async function saveBox(thenNext){
   if(thenNext){setTimeout(()=>{const n=nextBoxMissing(ed.no);if(n){editBox(n);if(!wiz.resuming)speak('Cutia '+numRo(n.no));}else{toast('Toate cutiile au loturi complete');speak('Toate cutiile au loturi complete');focusScan();}},150);}
   else focusScan();
 }
-$('mbSave').onclick=()=>{if(wiz.active)wizStop(true);saveBox(false);};$('mbSaveNext').onclick=()=>{if(wiz.active)wizStop(true);saveBox(true);};
+$('mbSave').onclick=()=>{if(lotEditIdx!=null){toast('Ai un lot în modificare – apasă „Salvează lotul” sau „Renunță”');return;}if(wiz.active)wizStop(true);saveBox(false);};$('mbSaveNext').onclick=()=>{if(lotEditIdx!=null){toast('Ai un lot în modificare – apasă „Salvează lotul” sau „Renunță”');return;}if(wiz.active)wizStop(true);saveBox(true);};
 function renderLots(){
   const tb=$('lotRows');tb.innerHTML='';
   editing.lots.forEach((l,i)=>{const tr=document.createElement('tr');
-    tr.innerHTML=`<td class="ean" style="letter-spacing:2px;font-size:16px">${esc(l.batch)}${lotSell(l,editing)===false?'<br><span class="tag" style="background:var(--err);color:#fff">NEVANDABIL</span>':lotSell(l,editing)===true?'<br><span class="tag" style="background:#14532d;color:#86efac">vandabil</span>':''}</td><td class="q">${parseInt(l.ok)||0}</td><td class="q" style="color:${(parseInt(l.nok)||0)?'#fca5a5':'inherit'}">${parseInt(l.nok)||0}</td><td style="width:44px;text-align:right"><button class="iconbtn">✕</button></td>`;
-    tr.querySelector('button').onclick=()=>{askPin(`Ștergi lotul ${l.batch} (${parseInt(l.ok)||0} OK / ${parseInt(l.nok)||0} NOK)?`,()=>{editing.lots.splice(i,1);renderLots();});};tb.appendChild(tr);});
+    tr.innerHTML=`<td class="ean" style="letter-spacing:2px;font-size:16px">${esc(l.batch)}${lotSell(l,editing)===false?'<br><span class="tag" style="background:var(--err);color:#fff">NEVANDABIL</span>':lotSell(l,editing)===true?'<br><span class="tag" style="background:#14532d;color:#86efac">vandabil</span>':''}</td><td class="q">${parseInt(l.ok)||0}</td><td class="q" style="color:${(parseInt(l.nok)||0)?'#fca5a5':'inherit'}">${parseInt(l.nok)||0}</td><td style="width:${me&&me.role==='admin'?'88':'44'}px;text-align:right;white-space:nowrap">${me&&me.role==='admin'?'<button class="iconbtn" data-a="edit" title="Modifică lotul">✎</button> ':''}<button class="iconbtn" data-a="del">✕</button></td>`;
+    if(lotEditIdx===i)tr.style.outline='2px solid #fcd34d';
+    tr.querySelector('[data-a=del]').onclick=()=>{askPin(`Ștergi lotul ${l.batch} (${parseInt(l.ok)||0} OK / ${parseInt(l.nok)||0} NOK)?`,()=>{if(lotEditIdx===i)lotEditStop();else if(lotEditIdx>i)lotEditIdx--;editing.lots.splice(i,1);renderLots();});};
+    const eb=tr.querySelector('[data-a=edit]');if(eb)eb.onclick=()=>lotEditStart(i);tb.appendChild(tr);});
   const sum=lotSum(editing),w=$('lotWarn'),rest=editing.qty-sum;
   if(!editing.lots.length){w.textContent=`Niciun lot declarat pentru cele ${editing.qty} bucăți. Tastează batch / OK / NOK, sau apasă 🎤 o dată și răspunde la întrebări („Lotul?”, „Câte OK?”, „Câte NOK?”).`;w.style.color='';}
   else if(sum===editing.qty){w.textContent=`✔ ${sum} din ${editing.qty} bucăți au lot (${sum-lotNok(editing)} OK · ${lotNok(editing)} NOK)`;w.style.color='var(--ok)';}
   else{w.textContent=`⚠ Loturi declarate: ${sum} buc · scanate: ${editing.qty} buc (mai sunt ${rest} fără lot)`;w.style.color='var(--warn)';}
   $('lotOk').placeholder=rest>0?`max ${rest}`:'';
   $('lotOk').value='';$('lotNok').value='';$('lotNok').placeholder='0';$('lotOk').max=$('lotNok').max=rest>0?rest:0;
-  ['lotOk','lotNok','lotBatch','lotMic','lotAdd'].forEach(i=>$(i).disabled=rest<=0);
+  ['lotOk','lotNok','lotBatch','lotMic','lotAdd'].forEach(i=>$(i).disabled=rest<=0&&lotEditIdx==null);
+  if(lotEditIdx!=null){const l=editing.lots[lotEditIdx];$('lotOk').value=parseInt(l.ok)||0;$('lotNok').value=parseInt(l.nok)||0;$('lotBatch').value=l.batch;$('lotOk').placeholder='';updLotCount();}
 }
+/* ---- modificarea unui lot existent (admin): se corectează OK / NOK / batch, cu PIN ---- */
+let lotEditIdx=null;
+function lotEditStart(i){if(!editing||!me||me.role!=='admin')return;if(wiz.active)wizStop(true);lotEditIdx=i;const l=editing.lots[i];
+  $('lotEditBar').style.display='';$('lotEditB').textContent=l.batch;$('lotAdd').textContent='💾 Salvează lotul';$('lotMic').disabled=true;renderLots();
+  setLotTarget('lotOk');setTimeout(()=>$('lotOk').focus({preventScroll:true}),50);}
+function lotEditStop(){lotEditIdx=null;$('lotEditBar').style.display='none';$('lotAdd').textContent='＋ Adaugă lot';$('lotBatch').value='';updLotCount();if(editing)renderLots();}
+$('lotEditCancel').onclick=lotEditStop;
 function addLot(silent){
   const ok=parseInt($('lotOk').value)||0,nok=parseInt($('lotNok').value)||0,q=ok+nok,b=$('lotBatch').value.replace(/\D/g,'');
   if(ok<0||nok<0||q<=0){toast('Scrie bucățile OK și/sau NOK');$('lotOk').focus();return false;}
+  if(lotEditIdx!=null){ // salvarea unei modificări: lotul editat nu se numără la „rest”
+    const cur0=editing.lots[lotEditIdx];const others=editing.lots.filter((_,k)=>k!==lotEditIdx);const used=others.reduce((a,l)=>a+(parseInt(l.ok)||0)+(parseInt(l.nok)||0),0);
+    if(q>editing.qty-used){toast(`Prea multe: OK+NOK = ${q}, dar celelalte loturi au deja ${used} din ${editing.qty} bucăți`);beep('bad');return false;}
+    if(!/^\d{8}$/.test(b)){toast('Batch-ul trebuie să aibă exact 8 cifre');beep('bad');return false;}
+    const chk=batchCheck(b);if(!chk.ok){toast('Lot invalid: '+chk.why);beep('bad');return false;}
+    askPin(`Modifici lotul ${cur0.batch} (${parseInt(cur0.ok)||0} OK / ${parseInt(cur0.nok)||0} NOK) → ${b} (${ok} OK / ${nok} NOK)?`,async pin=>{if(pin!==DELETE_PIN)return 'PIN greșit.';
+      const sell=sellableFor(b,editing.ean);const dup=others.find(l=>l.batch===b);
+      if(dup){dup.ok=(parseInt(dup.ok)||0)+ok;dup.nok=(parseInt(dup.nok)||0)+nok;dup.sell=sell;editing.lots.splice(lotEditIdx,1);}
+      else editing.lots[lotEditIdx]={batch:b,ok,nok,sell};
+      lotEditStop();toast('Lot modificat – nu uita „Salvează cutia”');speak('Lot modificat');return null;},{title:'Modificare lot',ok:'Salvează',cls:'',ph:'PIN 0000'});
+    return false;}
   const rest=editing.qty-lotSum(editing);
   if(rest<=0){toast(`Toate cele ${editing.qty} bucăți din cutie au deja lot`);beep('bad');speak('Toate bucățile au deja lot');return false;}
   if(q>rest){toast(`Prea multe: OK+NOK = ${q}, dar mai sunt doar ${rest} bucăți fără lot`);beep('bad');speak(`Prea multe. Mai e loc doar pentru ${bucRo(rest)}`);$('lotOk').value=Math.max(0,rest-nok);$('lotOk').focus();return false;}
@@ -937,7 +960,7 @@ $('kp').addEventListener('pointerdown',e=>{const b=e.target.closest('button');if
 ['lotOk','lotNok'].forEach(f=>$(f).addEventListener('input',()=>{$(f).value=$(f).value.replace(/\D/g,'').slice(0,3);}));
 function updLotCount(){const b=$('lotBatch').value.replace(/\D/g,'');$('lotBatch').value=b;const c=$('lotCount');c.textContent=b?`${b.length}/8`:'';c.style.color=b.length===8?'var(--ok)':b?'var(--warn)':'';}
 let autoT=null;
-function tryAutoAdd(){clearTimeout(autoT);const b=$('lotBatch').value.replace(/\D/g,'');if(b.length!==8||!editing)return;if(wiz.active&&wiz.step)return;
+function tryAutoAdd(){clearTimeout(autoT);const b=$('lotBatch').value.replace(/\D/g,'');if(b.length!==8||!editing)return;if(wiz.active&&wiz.step)return;if(lotEditIdx!=null)return;
   const q=(parseInt($('lotOk').value)||0)+(parseInt($('lotNok').value)||0);
   const chk=batchCheck(b);if(!chk.ok){toast('Lot invalid: '+chk.why);beep('bad');speak(chk.say||'Lot invalid');return;}
   if(q<=0){const sv=sellableFor(b,editing.ean);toast((sv===false?'LOT NEVANDABIL · ':'')+'Batch complet – scrie bucățile OK / NOK');speak((sv===false?'Acest lot nu este vandabil. ':'')+'Scrie bucățile');setLotTarget('lotOk');$('lotOk').focus({preventScroll:true});return;}
