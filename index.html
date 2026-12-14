@@ -181,7 +181,7 @@
     <p class="muted">Un utilizator dezactivat nu mai poate intra. PIN-ul poate fi schimbat doar de utilizatorul însuși (din ⚙); dacă l-a uitat, dezactivează-i contul și creează-i unul nou cu alt nume.</p>
   </section>
 </main>
-<footer>Retur Marfă · sortare by voice · <span id="whoami"></span> · <span class="muted">v2026-12-14a</span></footer>
+<footer>Retur Marfă · sortare by voice · <span id="whoami"></span> · <span class="muted">v2026-12-14b</span></footer>
 
 <!-- Settings modal -->
 <div class="modal" id="mSettings"><div class="box">
@@ -218,6 +218,16 @@
       <textarea id="recLogTxt" rows="8" readonly style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;margin-top:6px"></textarea>
       <button class="btn sec" id="btnRecLogCopy">Copiază jurnalul</button>
     </details>
+    <div id="bkWrap" style="display:none">
+    <h3 style="margin-top:18px">Backup & restaurare</h3>
+    <p class="muted" style="margin:0 0 8px">Copie proprie, în afara Firebase: un fișier JSON cu <b>toate</b> datele (sesiuni cu scanări, cutii și loturi, inclusiv cele închise și cele din coș; master data; expeditori; reguli de vandabilitate; jurnalul utilizatorilor; lista utilizatorilor fără PIN-uri). Recomandat lunar sau înaintea unei modificări mari. Restaurarea rescrie documentele cu același identificator (nu dublează) și păstrează ce există în plus.</p>
+    <div class="row">
+      <div><label>Sesiuni de la (opțional)</label><input type="date" id="bkFrom"></div>
+      <div><label>până la (opțional)</label><input type="date" id="bkTo"></div>
+    </div>
+    <div style="display:flex;gap:8px;margin:8px 0;flex-wrap:wrap"><button class="btn sec" id="btnBackup" style="flex:1">⬇ Descarcă backup (JSON)</button><label class="btn sec" style="flex:1;text-align:center;margin:0">⬆ Restaurează din JSON<input type="file" id="bkFile" accept=".json,application/json" style="display:none"></label></div>
+    <div id="bkStatus" class="muted" style="margin:4px 0;min-height:18px"></div>
+    </div>
     <h3 style="margin-top:18px">Master data (NART / EAN / shelf life)</h3>
     <div class="muted" id="prodInfo" style="margin-bottom:6px"></div>
     <label>Import .xlsx (coloane: NART, DESCRIPTION, EAN, SHELF LIFE, FAMILY GROUP, EUCERIN) – adaugă / actualizează după NART</label>
@@ -375,6 +385,41 @@ function sellableFor(batch,ean,rule){if(rule===undefined)rule=curRule();if(!rule
   return verdict;}
 const SELL_TXT={true:'Yes',false:'No',null:'n/a'};
 const lotSell=(l,b)=>sellableFor(l.batch,b.ean);   // vandabilitatea se calculează mereu după regula curentă (retroactiv)
+/* ---- backup & restaurare (admin): JSON complet, reimportabil ---- */
+const BK_APP='retur-voice';
+const bkSay=t=>{$('bkStatus').textContent=t;};
+async function bkCollect(){
+  const out={app:BK_APP,version:'v2026-12-14b',exportedAt:Date.now(),exportedBy:me.name,collections:{}};
+  const f=$('bkFrom').value,t=$('bkTo').value;const from=f?new Date(f+'T00:00:00').getTime():null,to=t?new Date(t+'T23:59:59').getTime():null;
+  const dump=async(col,name)=>{bkSay('Se citește '+name+'…');const snap=await getDocsFromServer(collection(db,col));return snap.docs.map(d=>({id:d.id,data:d.data()}));};
+  out.collections.config=await dump('config','config');
+  out.collections.users=(await dump('users','users')).map(u=>({id:u.id,data:{name:u.data.name,role:u.data.role,active:u.data.active}}));
+  out.collections.activity=await dump('activity','jurnal utilizatori');
+  const sess=(await dump('sessions','sesiuni')).filter(x=>{const c=x.data.createdAt||0;return (!from||c>=from)&&(!to||c<=to);});
+  let n=0,sc=0;for(const sx of sess){n++;bkSay(`Se citesc scanările sesiunii ${n}/${sess.length} (${sx.data.sender||''})…`);const snap=await getDocsFromServer(scansCol(sx.id));sx.scans=snap.docs.map(d=>({id:d.id,data:d.data()}));sc+=sx.scans.length;}
+  out.collections.sessions=sess;out.summary={sessions:sess.length,scans:sc,activity:out.collections.activity.length,users:out.collections.users.length,config:out.collections.config.length,range:{from:f||null,to:t||null}};
+  return out;
+}
+$('btnBackup').onclick=async()=>{if(!me||me.role!=='admin')return;$('btnBackup').disabled=true;
+  try{const out=await bkCollect();const txt=JSON.stringify(out);const blob=new Blob([txt],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+    const d=new Date(),st=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+'_'+String(d.getHours()).padStart(2,'0')+String(d.getMinutes()).padStart(2,'0');
+    a.download=`retur-voice_backup_${st}.json`;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},2000);
+    bkSay(`Backup salvat: ${out.summary.sessions} sesiuni, ${out.summary.scans} înregistrări de scanări, ${out.summary.activity} rânduri jurnal, ${out.summary.users} utilizatori, ${Math.round(txt.length/1024)} KB.`);toast('Backup descărcat');}
+  catch(e){bkSay('Eroare backup: '+(e.code||e.message));}
+  $('btnBackup').disabled=false;};
+$('bkFile').onchange=async e=>{const file=e.target.files[0];e.target.value='';if(!file||!me||me.role!=='admin')return;
+  let bk;try{bk=JSON.parse(await file.text());}catch(x){bkSay('Fișierul nu e un JSON valid');return;}
+  if(!bk||bk.app!==BK_APP||!bk.collections){bkSay('Fișierul nu e un backup al acestei aplicații');return;}
+  const c=bk.collections;const nS=(c.sessions||[]).length,nSc=(c.sessions||[]).reduce((a,x)=>a+(x.scans||[]).length,0),nA=(c.activity||[]).length,nC=(c.config||[]).length;
+  askPin(`Restaurezi din backupul din ${fmtDate(bk.exportedAt)} (${bk.exportedBy||'?'}): ${nS} sesiuni cu ${nSc} înregistrări de scanări, ${nC} documente de configurare (master data, expeditori, reguli), ${nA} rânduri jurnal? Documentele cu același identificator sunt rescrise cu conținutul din backup; utilizatorii (conturile) NU se restaurează – se creează din nou din Utilizatori.`,async pin=>{
+    if(pin!==DELETE_PIN)return 'PIN greșit.';
+    try{let ops=[],done=0,total=nS+nSc+nA+nC;const flush=async()=>{while(ops.length){const chunk=ops.splice(0,400);const wb=writeBatch(db);chunk.forEach(([ref,data])=>wb.set(ref,data));await wb.commit();done+=chunk.length;bkSay(`Se restaurează… ${done}/${total}`);}};
+      for(const x of (c.config||[])){if(x.id==='logins')continue;ops.push([doc(db,'config',x.id),x.data]);}
+      for(const sx of (c.sessions||[])){ops.push([sref(sx.id),sx.data]);for(const sc of (sx.scans||[]))ops.push([doc(db,'sessions',sx.id,'scans',sc.id),sc.data]);if(ops.length>=400)await flush();}
+      for(const x of (c.activity||[])){ops.push([doc(db,'activity',x.id),x.data]);if(ops.length>=400)await flush();}
+      await flush();bkSay(`Restaurare terminată: ${done} documente scrise.`);toast('Restaurare terminată');}
+    catch(x){bkSay('Eroare la restaurare: '+(x.code||x.message)+' – verifică regulile Firestore (admin trebuie să poată scrie în toate colecțiile)');}
+    return null;},{title:'Restaurare din backup',ok:'Restaurează',cls:'',ph:'PIN 0000'});};
 function prodInfoText(){return productsMeta?`${mdRows.length} NART-uri · ${Object.keys(products).length} EAN-uri · actualizat ${fmtDate(productsMeta.updatedAt)} de ${esc(productsMeta.by||'')}`:'Nicio master data încărcată – SPGR, descrierea și shelf life-ul vor lipsi.';}
 
 /* ================= AUTH ================= */
@@ -1284,7 +1329,7 @@ $('btnAddUser').onclick=async()=>{
 };
 
 /* ================= SETTINGS + PIN ================= */
-$('btnSettings').onclick=()=>{$('sAndSegWrap').style.display=/Android/i.test(navigator.userAgent)?'':'none';$('sAndSeg').checked=cfg.andSeg===true;$('sVoice').checked=cfg.voice;$('sClips').checked=cfg.clips!==false;$('sBeep').checked=cfg.beep;$('sVibe').checked=cfg.vibe;$('sUpc').checked=cfg.upc;
+$('btnSettings').onclick=()=>{$('bkWrap').style.display=(me&&me.role==='admin')?'':'none';$('sAndSegWrap').style.display=/Android/i.test(navigator.userAgent)?'':'none';$('sAndSeg').checked=cfg.andSeg===true;$('sVoice').checked=cfg.voice;$('sClips').checked=cfg.clips!==false;$('sBeep').checked=cfg.beep;$('sVibe').checked=cfg.vibe;$('sUpc').checked=cfg.upc;
   $('sRate').value=cfg.rate;$('sRateV').textContent=cfg.rate;$('sTplSame').value=cfg.tplSame;$('sTplNew').value=cfg.tplNew;$('sSenders').value=senders.join('\n');$('pErr').textContent='';$('prodInfo').innerHTML=prodInfoText();$('prodStatus').textContent='';$('recLogTxt').value=recLog.join('\n');$('sSell900').value='';$('sSell1095').value='';$('sSellFrom').value='';$('sSellTo').value='';$('sSellNoEnd').checked=true;$('sSellTo').disabled=true;$('sellErr').textContent='';renderSellRules();loadVoices();$('mSettings').classList.add('show');};
 function renderSellRules(){const el=$('sellRulesList');if(!el)return;el.innerHTML='';if(!sellRules.length){el.innerHTML='<p class="muted" style="margin:6px 0">Nicio regulă – coloana Sellable Batch rămâne n/a.</p>';return;}
   [...sellRules].sort((a,b)=>String(a.from||'').localeCompare(String(b.from||''))).forEach(r=>{const d=document.createElement('div');d.className='sess';d.style.cursor='default';
